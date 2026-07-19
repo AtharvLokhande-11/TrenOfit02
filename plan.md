@@ -114,3 +114,33 @@ Add authentication after core UX is stable.
 - Auth: email/password + Google sign-in; user data isolated.
 - Testing: all Phase 2–4 user stories pass in E2E runs; no critical console/API errors.
 - Delivery stays within the **30-credit** budget by minimizing agent calls and using bulk writes.
+
+---
+
+## Status: v1 COMPLETE (Phase 2 done)
+
+**Testing results (iteration_1.json):**
+- Backend: 100% (26/26) — all endpoints working
+- Frontend: 95% (45/47) — zero critical bugs
+- AI Daily Decision engine returns structured India-first plans
+- AI Coach chat sends & receives contextual replies with thread persistence
+
+**Delivered in v1:**
+- Auth: email/password + Emergent Managed Google Sign-In
+- Conversational 8-step onboarding
+- Dashboard: recovery ring, AI Daily Decision with expandable "Why?", calorie/water/protein rings, quick water actions, sleep summary, quick actions
+- AI Coach chat with full user context (profile + recent logs)
+- Meal logger with 50-item India-first food DB + custom entry + portions
+- Workout logger with 20 exercises + sets/reps/RPE + rest timer + localStorage persistence
+- Sleep, Recovery (body check-in), Weight logging
+- History views, Profile editing, XP + Streak gamification
+- Medical disclaimer accessible
+- Dark-first premium wellness-tech design (emerald + coral)
+
+**Deferred to future phases:**
+- AI photo calorie scan (Gemini vision)
+- Wearable integrations (Apple Health, Google Fit)
+- Life-Aware modes UI (Travel, Time-crunched, Sick)
+- Friend-circle social features
+- Premium paywall + 7-14 day trial
+- PWA install prompt + offline sync
