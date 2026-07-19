@@ -392,6 +392,134 @@ class TrenofitAPITester:
         # 36. Test get weight logs
         self.test("Get weight logs", "GET", "logs/weight?days=90", 200)
         
+        # ===== PHASE 3 TESTS: REAL STRIPE PAYMENTS =====
+        self.log("=" * 60, "info")
+        self.log("PHASE 3: REAL STRIPE PAYMENTS TESTS", "info")
+        self.log("=" * 60, "info")
+        
+        # 37. Test GET /api/payments/packages
+        success, resp = self.test("Get payment packages", "GET", "payments/packages", 200)
+        if success:
+            items = resp.get("items", [])
+            self.log(f"Payment packages: {len(items)} packages", "info")
+            if len(items) == 2:
+                self.log("✓ Both packages present (monthly + yearly)", "pass")
+                # Check monthly package
+                monthly = next((p for p in items if p.get("id") == "coach_monthly"), None)
+                if monthly:
+                    if monthly.get("amount") == 299.0 and monthly.get("currency") == "inr" and monthly.get("interval") == "month":
+                        self.log("✓ Monthly package correct (₹299 INR, month)", "pass")
+                    else:
+                        self.log(f"⚠️ Monthly package incorrect: {monthly}", "warn")
+                # Check yearly package
+                yearly = next((p for p in items if p.get("id") == "coach_yearly"), None)
+                if yearly:
+                    if yearly.get("amount") == 2499.0 and yearly.get("currency") == "inr" and yearly.get("interval") == "year":
+                        self.log("✓ Yearly package correct (₹2,499 INR, year)", "pass")
+                    else:
+                        self.log(f"⚠️ Yearly package incorrect: {yearly}", "warn")
+            else:
+                self.log(f"⚠️ Expected 2 packages, got {len(items)}", "warn")
+        
+        # 38. Test POST /api/payments/checkout with coach_monthly
+        checkout_data_monthly = {
+            "package_id": "coach_monthly",
+            "origin_url": "https://nudge-train.preview.emergentagent.com"
+        }
+        success, resp = self.test("Create checkout session (monthly)", "POST", "payments/checkout", 200, data=checkout_data_monthly)
+        monthly_session_id = None
+        if success:
+            checkout_url = resp.get("checkout_url", "")
+            session_id = resp.get("session_id", "")
+            monthly_session_id = session_id
+            if checkout_url.startswith("https://checkout.stripe.com"):
+                self.log("✓ Checkout URL is valid Stripe URL", "pass")
+            else:
+                self.log(f"⚠️ Checkout URL doesn't look like Stripe: {checkout_url[:50]}", "warn")
+            if session_id:
+                self.log(f"✓ Session ID returned: {session_id[:20]}...", "pass")
+        
+        # 39. Test POST /api/payments/checkout with coach_yearly
+        checkout_data_yearly = {
+            "package_id": "coach_yearly",
+            "origin_url": "https://nudge-train.preview.emergentagent.com"
+        }
+        success, resp = self.test("Create checkout session (yearly)", "POST", "payments/checkout", 200, data=checkout_data_yearly)
+        yearly_session_id = None
+        if success:
+            checkout_url = resp.get("checkout_url", "")
+            session_id = resp.get("session_id", "")
+            yearly_session_id = session_id
+            if checkout_url.startswith("https://checkout.stripe.com"):
+                self.log("✓ Checkout URL is valid Stripe URL", "pass")
+            if session_id:
+                self.log(f"✓ Session ID returned: {session_id[:20]}...", "pass")
+        
+        # 40. Test POST /api/payments/checkout with invalid package_id
+        checkout_data_invalid = {
+            "package_id": "invalid_package",
+            "origin_url": "https://nudge-train.preview.emergentagent.com"
+        }
+        self.test("Create checkout with invalid package (expect 400)", "POST", "payments/checkout", 400, data=checkout_data_invalid)
+        
+        # 41. Test POST /api/payments/checkout without auth (expect 401)
+        # Save current token and clear it
+        saved_token = self.token
+        self.token = None
+        self.test("Create checkout without auth (expect 401)", "POST", "payments/checkout", 401, data=checkout_data_monthly)
+        self.token = saved_token
+        
+        # 42. Test GET /api/payments/status/{unknown_session_id} (expect 404)
+        self.test("Get payment status with unknown session (expect 404)", "GET", "payments/status/cs_test_unknown123", 404)
+        
+        # 43. Test GET /api/payments/status/{valid_session_id} - should return pending
+        if monthly_session_id:
+            success, resp = self.test("Get payment status (pending)", "GET", f"payments/status/{monthly_session_id}", 200)
+            if success:
+                payment_status = resp.get("payment_status", "")
+                status = resp.get("status", "")
+                if payment_status == "pending" and status == "initiated":
+                    self.log("✓ Payment status is pending (as expected, no real payment made)", "pass")
+                else:
+                    self.log(f"Payment status: {payment_status}, status: {status}", "info")
+        
+        # 44. Test POST /api/webhook/stripe with invalid signature (expect 400)
+        webhook_data = {"type": "checkout.session.completed", "data": {}}
+        self.test("Webhook with invalid signature (expect 400)", "POST", "webhook/stripe", 400, 
+                 data=webhook_data, headers={"Stripe-Signature": "invalid_signature"})
+        
+        # ===== REGRESSION TESTS =====
+        self.log("=" * 60, "info")
+        self.log("REGRESSION TESTS (existing endpoints)", "info")
+        self.log("=" * 60, "info")
+        
+        # 45. Regression: GET /api/metrics/today
+        self.test("REGRESSION: Get today's metrics", "GET", "metrics/today", 200)
+        
+        # 46. Regression: POST /api/ai/daily-decision
+        self.log("REGRESSION: Testing AI Daily Decision...", "info")
+        self.test("REGRESSION: AI Daily Decision", "POST", "ai/daily-decision", 200)
+        
+        # 47. Regression: POST /api/ai/chat
+        self.log("REGRESSION: Testing AI Coach chat...", "info")
+        chat_regression = {"message": "Quick check - am I on track?"}
+        self.test("REGRESSION: AI Coach chat", "POST", "ai/chat", 200, data=chat_regression)
+        
+        # 48. Regression: POST /api/vision/food-scan
+        self.log("REGRESSION: Testing photo food scan...", "info")
+        tiny_jpeg = "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCwAA8A/9k="
+        scan_regression = {"image_base64": tiny_jpeg, "hint": "regression test"}
+        self.test("REGRESSION: Photo food scan", "POST", "vision/food-scan", 200, data=scan_regression)
+        
+        # 49. Regression: GET /api/social/leaderboard
+        self.test("REGRESSION: Get leaderboard", "GET", "social/leaderboard", 200)
+        
+        # 50. Regression: GET /api/badges
+        self.test("REGRESSION: Get badges", "GET", "badges", 200)
+        
+        # 51. Regression: GET /api/analytics/summary
+        self.test("REGRESSION: Get analytics summary", "GET", "analytics/summary?days=30", 200)
+        
         return True
     
     def print_summary(self):

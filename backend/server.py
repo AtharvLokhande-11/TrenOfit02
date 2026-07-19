@@ -10,7 +10,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta, date
 from typing import List, Optional, Dict, Any
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -20,6 +20,7 @@ import bcrypt
 import jwt
 
 from emergentintegrations.llm.chat import LlmChat, UserMessage
+from emergentintegrations.payments.stripe.checkout import StripeCheckout, CheckoutSessionRequest
 try:
     from emergentintegrations.llm.chat import ImageContent
     HAS_IMAGE = True
@@ -1053,6 +1054,117 @@ async def analytics_summary(days: int = 30, user: dict = Depends(get_current_use
             "sleep_logs": await db.logs_sleep.count_documents({"user_id": uid}),
         },
     }
+
+# ---------------- Real Stripe Payments (Flow B: BYOK) ----------------
+STRIPE_API_KEY = os.environ.get("STRIPE_API_KEY", "sk_test_emergent")
+
+# Server-side price catalog. Frontend sends only package_id.
+PACKAGES = {
+    "coach_monthly": {"amount": 299.0, "currency": "inr", "name": "Coach+ Monthly", "interval": "month"},
+    "coach_yearly":  {"amount": 2499.0, "currency": "inr", "name": "Coach+ Yearly",  "interval": "year"},
+}
+
+class CheckoutIn(BaseModel):
+    package_id: str
+    origin_url: str
+
+def _stripe_client(request):
+    host_url = str(request.base_url)
+    if not host_url.endswith("/"):
+        host_url += "/"
+    return StripeCheckout(
+        api_key=STRIPE_API_KEY,
+        webhook_url=f"{host_url}api/webhook/stripe",
+    )
+
+@api.post("/payments/checkout")
+async def create_checkout(body: CheckoutIn, request: Request, user: dict = Depends(get_current_user)):
+    if body.package_id not in PACKAGES:
+        raise HTTPException(400, "Invalid package")
+    pkg = PACKAGES[body.package_id]
+    sc = _stripe_client(request)
+    success = f"{body.origin_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}"
+    cancel = f"{body.origin_url}/payment/cancel"
+    try:
+        req = CheckoutSessionRequest(
+            amount=pkg["amount"], currency=pkg["currency"],
+            success_url=success, cancel_url=cancel,
+            metadata={"user_id": str(user["id"]), "package_id": body.package_id, "email": user.get("email", "")},
+        )
+        session = await sc.create_checkout_session(req)
+    except Exception as e:
+        log.exception("checkout create failed")
+        raise HTTPException(500, f"Stripe error: {str(e)[:200]}")
+    await db.payment_transactions.insert_one({
+        "session_id": session.session_id, "user_id": user["id"],
+        "package_id": body.package_id, "amount": pkg["amount"], "currency": pkg["currency"],
+        "status": "initiated", "payment_status": "pending",
+        "created_at": now_iso(), "updated_at": now_iso(),
+    })
+    return {"checkout_url": session.url, "session_id": session.session_id}
+
+async def _grant_premium(user_id: str, package_id: Optional[str]):
+    interval = None
+    if package_id and package_id in PACKAGES:
+        interval = PACKAGES[package_id]["interval"]
+    ends = (datetime.now(timezone.utc) + timedelta(days=365 if interval == "year" else 31)).isoformat()
+    await db.users.update_one({"id": user_id}, {"$set": {
+        "premium": True, "premium_started": now_iso(),
+        "premium_package": package_id, "premium_expires": ends,
+    }})
+
+@api.get("/payments/status/{session_id}")
+async def payment_status_check(session_id: str, request: Request):
+    tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    if not tx:
+        raise HTTPException(404, "Not found")
+    if tx.get("payment_status") != "paid":
+        try:
+            sc = _stripe_client(request)
+            st = await sc.get_checkout_status(session_id)
+            if st.payment_status == "paid" or (getattr(st, "status", "") == "complete"):
+                res = await db.payment_transactions.update_one(
+                    {"session_id": session_id, "payment_status": {"$ne": "paid"}},
+                    {"$set": {"status": "completed", "payment_status": "paid",
+                              "amount_total": getattr(st, "amount_total", None),
+                              "updated_at": now_iso()}},
+                )
+                if res.modified_count > 0:
+                    await _grant_premium(tx["user_id"], tx.get("package_id"))
+                tx = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+        except Exception as e:
+            log.warning(f"status poll error: {e}")
+    return {"session_id": tx["session_id"], "status": tx["status"], "payment_status": tx["payment_status"], "package_id": tx.get("package_id")}
+
+@api.post("/webhook/stripe")
+async def stripe_webhook(request: Request):
+    body = await request.body()
+    sig = request.headers.get("Stripe-Signature") or request.headers.get("stripe-signature", "")
+    try:
+        sc = _stripe_client(request)
+        resp = await sc.handle_webhook(body, sig)
+    except Exception as e:
+        log.warning(f"webhook err: {e}")
+        raise HTTPException(400, "Invalid webhook")
+    if getattr(resp, "payment_status", None) == "paid":
+        session_id = getattr(resp, "session_id", None)
+        if session_id:
+            tx = await db.payment_transactions.find_one({"session_id": session_id})
+            if tx and tx.get("payment_status") != "paid":
+                res = await db.payment_transactions.update_one(
+                    {"session_id": session_id, "payment_status": {"$ne": "paid"}},
+                    {"$set": {"status": "completed", "payment_status": "paid", "updated_at": now_iso()}},
+                )
+                if res.modified_count > 0:
+                    md = getattr(resp, "metadata", None) or {}
+                    uid = md.get("user_id") or tx.get("user_id")
+                    if uid:
+                        await _grant_premium(uid, tx.get("package_id"))
+    return {"status": "ok"}
+
+@api.get("/payments/packages")
+async def list_packages():
+    return {"items": [{"id": k, **v} for k, v in PACKAGES.items()]}
 
 # ---------------- Health ----------------
 @api.get("/")

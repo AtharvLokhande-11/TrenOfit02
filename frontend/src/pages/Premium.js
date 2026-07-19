@@ -2,10 +2,11 @@ import React, { useEffect, useState } from "react";
 import api from "@/lib/api";
 import { Toaster, toast } from "sonner";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, Sparkles, Check, X, Zap, Camera, Brain, HeartPulse, Users } from "lucide-react";
+import { ArrowLeft, Sparkles, Check, Zap, Camera, Brain, HeartPulse, Users, CreditCard } from "lucide-react";
+import { useAuth } from "@/lib/auth";
 
 const FEATURES = [
-  { icon: Brain, l: "Full AI Daily Decision + unlimited reasoning detail", free: "1/day, limited", pro: true },
+  { icon: Brain, l: "Full AI Daily Decision + unlimited reasoning detail", free: "1/day", pro: true },
   { icon: Camera, l: "AI photo calorie scan (unlimited)", free: false, pro: true },
   { icon: Sparkles, l: "Unlimited AI Coach chat with full history", free: "10 msgs/day", pro: true },
   { icon: HeartPulse, l: "Recovery + Injury Prevention Coach", free: "basic", pro: true },
@@ -13,34 +14,52 @@ const FEATURES = [
   { icon: Users, l: "Friend circle & shared badges", free: false, pro: true },
 ];
 
+const PLANS = [
+  { id: "coach_monthly", label: "Monthly", price: "₹299", suffix: "/mo", note: "Cancel anytime" },
+  { id: "coach_yearly", label: "Yearly", price: "₹2,499", suffix: "/yr", note: "Save ~30% • ₹208/mo", badge: "BEST VALUE" },
+];
+
 export default function Premium() {
   const [status, setStatus] = useState(null);
+  const [selectedPlan, setSelectedPlan] = useState("coach_yearly");
   const [busy, setBusy] = useState(false);
+  const { refresh } = useAuth();
   const nav = useNavigate();
 
   const load = async () => {
     try { const { data } = await api.get("/premium/status"); setStatus(data); } catch {}
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); refresh?.(); }, []);
 
   const startTrial = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post("/premium/start-trial");
+      await api.post("/premium/start-trial");
       toast.success("14-day trial started!");
+      await refresh?.();
       load();
     } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
     finally { setBusy(false); }
   };
-  const upgrade = async () => {
-    if (!window.confirm("This is a demo upgrade (no real charge). Continue?")) return;
+
+  const checkout = async () => {
     setBusy(true);
     try {
-      await api.post("/premium/upgrade");
-      toast.success("Welcome to Coach+ ✨");
-      load();
-    } catch { toast.error("Failed"); }
-    finally { setBusy(false); }
+      const origin = window.location.origin;
+      const { data } = await api.post("/payments/checkout", {
+        package_id: selectedPlan,
+        origin_url: origin,
+      });
+      if (data.checkout_url) {
+        window.location.href = data.checkout_url;
+      } else {
+        throw new Error("No checkout URL");
+      }
+    } catch (e) {
+      const msg = e.response?.data?.detail || e.message || "Checkout failed";
+      toast.error(msg);
+      setBusy(false);
+    }
   };
 
   return (
@@ -55,16 +74,40 @@ export default function Premium() {
         <div className="card" style={{ background: "linear-gradient(135deg, rgba(14,124,102,0.15) 0%, rgba(255,122,69,0.12) 100%)", borderColor: "rgba(14,124,102,0.4)", textAlign: "center", padding: 24 }}>
           <div className="badge badge-teal" style={{ marginBottom: 12 }}><Sparkles size={12} /> COACH+</div>
           <div className="h1 brand-gradient" style={{ fontSize: 30, marginBottom: 8 }}>Unlock the full brain</div>
-          <div className="muted" style={{ maxWidth: 320, margin: "0 auto" }}>Everything you've felt so far, without limits.</div>
-          {status?.premium ? (
+          <div className="muted" style={{ maxWidth: 320, margin: "0 auto" }}>Your AI coach, without limits.</div>
+          {status?.premium && (
             <div className="badge badge-green" style={{ marginTop: 18, padding: "6px 14px", fontSize: 13 }}><Check size={14} /> {status.is_trial ? "Trial active" : "Coach+ active"}{status.is_trial && status.trial_ends ? ` • ends ${status.trial_ends.slice(0,10)}` : ""}</div>
-          ) : (
-            <>
-              <div style={{ marginTop: 20, fontSize: 34, fontWeight: 800 }}>₹299<span style={{ fontSize: 14, fontWeight: 500, color: "var(--text-dim)" }}> / month</span></div>
-              <div className="dim" style={{ fontSize: 12, marginTop: 4 }}>or ₹2,499/year • save 30%</div>
-            </>
           )}
         </div>
+
+        {!status?.premium && (
+          <>
+            <div className="section-title">Choose your plan</div>
+            <div className="stack">
+              {PLANS.map(p => (
+                <button key={p.id} onClick={() => setSelectedPlan(p.id)}
+                        className="card" data-testid={`plan-${p.id}`}
+                        style={{ textAlign: "left", cursor: "pointer",
+                                 borderColor: selectedPlan === p.id ? "var(--primary)" : "var(--border)",
+                                 borderWidth: 2, background: selectedPlan === p.id ? "rgba(14,124,102,0.08)" : "var(--card)" }}>
+                  <div className="row-between">
+                    <div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <div style={{ fontWeight: 700, fontSize: 16 }}>{p.label}</div>
+                        {p.badge && <div className="badge badge-coral" style={{ fontSize: 10 }}>{p.badge}</div>}
+                      </div>
+                      <div className="dim" style={{ marginTop: 4, fontSize: 12 }}>{p.note}</div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ fontSize: 22, fontWeight: 800 }}>{p.price}</div>
+                      <div className="dim" style={{ fontSize: 11 }}>{p.suffix}</div>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         <div className="card">
           <div className="section-title" style={{ margin: 0, marginBottom: 8 }}>What's included</div>
@@ -91,11 +134,15 @@ export default function Premium() {
 
         {!status?.premium && (
           <>
+            <button className="btn btn-accent btn-block" onClick={checkout} disabled={busy} data-testid="stripe-checkout">
+              <CreditCard size={16} /> {busy ? "Redirecting to Stripe..." : `Continue to payment • ${selectedPlan === "coach_yearly" ? "₹2,499/yr" : "₹299/mo"}`}
+            </button>
             {!status?.trial_ends && (
-              <button className="btn btn-block" onClick={startTrial} disabled={busy} data-testid="start-trial"><Sparkles size={16} /> Start 14-day free trial</button>
+              <button className="btn btn-ghost btn-block" onClick={startTrial} disabled={busy} data-testid="start-trial"><Sparkles size={16} /> Or start 14-day free trial first</button>
             )}
-            <button className="btn btn-accent btn-block" onClick={upgrade} disabled={busy} data-testid="upgrade-btn">Upgrade to Coach+</button>
-            <div className="dim" style={{ textAlign: "center", fontSize: 12 }}>Demo mode — no payment processed. Stripe integration coming soon.</div>
+            <div className="dim" style={{ textAlign: "center", fontSize: 12 }}>
+              Secure payment via Stripe. Test card: 4242 4242 4242 4242 • any future date • any CVC.
+            </div>
           </>
         )}
 
