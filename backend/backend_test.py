@@ -259,6 +259,139 @@ class TrenofitAPITester:
         # 22. Test health endpoint
         self.test("Health check", "GET", "", 200)
         
+        # ===== PHASE 2 TESTS =====
+        self.log("=" * 60, "info")
+        self.log("PHASE 2 FEATURES TESTS", "info")
+        self.log("=" * 60, "info")
+        
+        # 23. Test photo food scan (vision API)
+        self.log("Testing photo food scan (may take 5-10 seconds)...", "info")
+        # Create a minimal 1x1 pixel JPEG base64 (valid image but will return empty/fallback)
+        tiny_jpeg_b64 = "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCwAA8A/9k="
+        scan_data = {
+            "image_base64": tiny_jpeg_b64,
+            "hint": "test image"
+        }
+        success, resp = self.test("Photo food scan", "POST", "vision/food-scan", 200, data=scan_data)
+        if success:
+            items = resp.get("items", [])
+            total_cal = resp.get("total_calories", 0)
+            source = resp.get("source", "unknown")
+            self.log(f"Scan result: {len(items)} items, {total_cal} kcal, source={source}", "info")
+        
+        # 24. Test social/me (invite code generation)
+        success, resp = self.test("Get social/me (invite code)", "GET", "social/me", 200)
+        if success:
+            invite_code = resp.get("invite_code", "")
+            friends_count = resp.get("friends_count", 0)
+            self.log(f"Invite code: {invite_code}, friends: {friends_count}", "info")
+            if len(invite_code) == 6:
+                self.log("✓ Invite code is 6 characters", "pass")
+            else:
+                self.log("⚠️ Invite code should be 6 characters", "warn")
+        
+        # 25. Test social/join with invalid code (should 404)
+        self.test("Join with invalid code (expect 404)", "POST", "social/join", 404, data={"code": "XXXXXX"})
+        
+        # 26. Test social/join with own code (should 400)
+        if success and invite_code:
+            self.test("Join with own code (expect 400)", "POST", "social/join", 400, data={"code": invite_code})
+        
+        # 27. Test social/leaderboard
+        success, resp = self.test("Get leaderboard", "GET", "social/leaderboard", 200)
+        if success:
+            items = resp.get("items", [])
+            self.log(f"Leaderboard: {len(items)} users", "info")
+            # Check if current user is in leaderboard with is_me flag
+            has_me = any(u.get("is_me") for u in items)
+            if has_me:
+                self.log("✓ Current user in leaderboard with is_me=true", "pass")
+        
+        # 28. Test badges
+        success, resp = self.test("Get badges", "GET", "badges", 200)
+        if success:
+            items = resp.get("items", [])
+            earned = resp.get("earned", 0)
+            total = resp.get("total", 0)
+            self.log(f"Badges: {earned}/{total} earned, {len(items)} total items", "info")
+            if len(items) == 8:
+                self.log("✓ All 8 badges present", "pass")
+            else:
+                self.log(f"⚠️ Expected 8 badges, got {len(items)}", "warn")
+            # Check badge structure
+            if items:
+                b = items[0]
+                if all(k in b for k in ["id", "name", "desc", "emoji", "have", "progress"]):
+                    self.log("✓ Badge structure correct", "pass")
+        
+        # 29. Test premium/status
+        success, resp = self.test("Get premium status", "GET", "premium/status", 200)
+        if success:
+            premium = resp.get("premium", False)
+            is_trial = resp.get("is_trial", False)
+            plan = resp.get("plan", "")
+            self.log(f"Premium status: premium={premium}, trial={is_trial}, plan={plan}", "info")
+        
+        # 30. Test premium/start-trial
+        success, resp = self.test("Start premium trial", "POST", "premium/start-trial", 200)
+        if success:
+            trial_ends = resp.get("trial_ends", "")
+            self.log(f"Trial started, ends: {trial_ends}", "info")
+        
+        # 31. Test premium/start-trial again (should 400 - already used)
+        self.test("Start trial again (expect 400)", "POST", "premium/start-trial", 400)
+        
+        # 32. Test premium/upgrade (MOCKED)
+        success, resp = self.test("Upgrade to premium (MOCKED)", "POST", "premium/upgrade", 200)
+        if success:
+            note = resp.get("note", "")
+            if "MOCKED" in note:
+                self.log("✓ Upgrade note contains 'MOCKED'", "pass")
+            else:
+                self.log("⚠️ Expected 'MOCKED' in upgrade response note", "warn")
+        
+        # 33. Test premium/status after upgrade
+        success, resp = self.test("Get premium status after upgrade", "GET", "premium/status", 200)
+        if success:
+            premium = resp.get("premium", False)
+            plan = resp.get("plan", "")
+            if premium and plan == "Coach+":
+                self.log("✓ Premium status updated correctly", "pass")
+        
+        # 34. Test analytics/summary
+        self.log("Testing analytics summary...", "info")
+        success, resp = self.test("Get analytics summary", "GET", "analytics/summary?days=30", 200)
+        if success:
+            weight_trend = resp.get("weight_trend", [])
+            weekly_workouts = resp.get("weekly_workouts", [])
+            recovery_trend = resp.get("recovery_trend", [])
+            macros_daily = resp.get("macros_daily", [])
+            macros_avg = resp.get("macros_avg", {})
+            targets = resp.get("targets", {})
+            totals = resp.get("totals", {})
+            
+            self.log(f"Analytics: weight_trend={len(weight_trend)} points, weekly_workouts={len(weekly_workouts)} weeks", "info")
+            self.log(f"  recovery_trend={len(recovery_trend)} points, macros_daily={len(macros_daily)} days", "info")
+            
+            # Check weekly_workouts has 8 buckets
+            if len(weekly_workouts) == 8:
+                self.log("✓ Weekly workouts has 8 buckets", "pass")
+            else:
+                self.log(f"⚠️ Expected 8 weekly workout buckets, got {len(weekly_workouts)}", "warn")
+            
+            # Check structure
+            if targets and "calories" in targets and "protein_g" in targets:
+                self.log("✓ Targets structure correct", "pass")
+            if totals and "workouts" in totals and "meals" in totals:
+                self.log("✓ Totals structure correct", "pass")
+        
+        # 35. Test log weight (for analytics)
+        weight_data = {"weight_kg": 76.5}
+        self.test("Log weight", "POST", "logs/weight", 200, data=weight_data)
+        
+        # 36. Test get weight logs
+        self.test("Get weight logs", "GET", "logs/weight?days=90", 200)
+        
         return True
     
     def print_summary(self):

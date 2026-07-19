@@ -20,6 +20,20 @@ import bcrypt
 import jwt
 
 from emergentintegrations.llm.chat import LlmChat, UserMessage
+try:
+    from emergentintegrations.llm.chat import ImageContent
+    HAS_IMAGE = True
+except Exception:
+    HAS_IMAGE = False
+    try:
+        from emergentintegrations.llm.chat import FileContentWithMimeType as _FCT
+        HAS_IMAGE = True
+    except Exception:
+        _FCT = None
+import base64
+import random
+import string
+from collections import defaultdict
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -765,6 +779,280 @@ async def get_thread(thread_id: str, user: dict = Depends(get_current_user)):
     if not t:
         raise HTTPException(404, "Not found")
     return t
+
+# ---------------- Vision: Photo Food Scan ----------------
+class ScanIn(BaseModel):
+    image_base64: str
+    hint: Optional[str] = None
+
+@api.post("/vision/food-scan")
+async def food_scan(body: ScanIn, user: dict = Depends(get_current_user)):
+    img_b64 = body.image_base64 or ""
+    if "," in img_b64[:64]:
+        img_b64 = img_b64.split(",", 1)[1]
+    if not img_b64:
+        raise HTTPException(400, "image_base64 required")
+
+    system = (
+        "You are an expert food identification AI for an India-first fitness app. "
+        "Given a food photo, identify each visible item and estimate portion size in grams. "
+        "Prefer Indian food names when applicable (roti, dal, paneer, sabzi, rice, curd, etc.). "
+        "Output STRICT JSON only. Schema: {\"items\": [{\"name\": string, \"portion\": string (e.g. '1 katori (150g)'), "
+        "\"grams\": number, \"calories\": number, \"protein_g\": number, \"carbs_g\": number, \"fat_g\": number, \"fiber_g\": number, \"confidence\": number 0..1}], "
+        "\"total_calories\": number, \"note\": string (short summary)}. "
+        "Estimates should reflect typical Indian portion sizes. Never refuse; if unsure, make best guess with lower confidence."
+    )
+    prompt = "Identify all food items in this image and return the JSON."
+    if body.hint:
+        prompt += f" Hint from user: {body.hint}"
+
+    fallback = {
+        "items": [{
+            "name": "Mixed meal (estimated)", "portion": "1 plate", "grams": 350,
+            "calories": 450, "protein_g": 18, "carbs_g": 55, "fat_g": 14, "fiber_g": 5, "confidence": 0.3
+        }],
+        "total_calories": 450,
+        "note": "Estimated. Please review and edit.",
+        "source": "fallback",
+    }
+
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"scan-{user['id']}-{make_id()[:8]}",
+            system_message=system,
+        ).with_model("openai", "gpt-4o-mini")
+
+        file_contents = []
+        try:
+            from emergentintegrations.llm.chat import ImageContent as _IC
+            file_contents = [_IC(image_base64=img_b64)]
+        except Exception:
+            try:
+                from emergentintegrations.llm.chat import FileContentWithMimeType as _FC
+                raw = base64.b64decode(img_b64)
+                file_contents = [_FC(mime_type="image/jpeg", content=raw)]
+            except Exception:
+                pass
+
+        if file_contents:
+            resp = await chat.send_message(UserMessage(text=prompt, file_contents=file_contents))
+        else:
+            # No vision content class available; fall back to text-only guess
+            resp = await chat.send_message(UserMessage(text=prompt + " (No image available; give generic Indian plate estimate.)"))
+        text = resp if isinstance(resp, str) else str(resp)
+        text = text.strip()
+        if text.startswith("```"):
+            text = text.strip("`")
+            if text.startswith("json"): text = text[4:]
+        parsed = json.loads(text)
+        parsed["source"] = "llm"
+        return parsed
+    except Exception as e:
+        log.warning(f"Food scan fallback: {e}")
+        return fallback
+
+# ---------------- Premium (mocked) ----------------
+@api.get("/premium/status")
+async def premium_status(user: dict = Depends(get_current_user)):
+    now = datetime.now(timezone.utc)
+    premium = user.get("premium", False)
+    trial_ends = user.get("trial_ends")
+    trialing = False
+    if trial_ends:
+        try:
+            te = datetime.fromisoformat(trial_ends)
+            if te.tzinfo is None:
+                te = te.replace(tzinfo=timezone.utc)
+            trialing = te > now
+        except Exception:
+            pass
+    return {
+        "premium": premium or trialing,
+        "is_trial": trialing and not premium,
+        "trial_ends": trial_ends,
+        "plan": "Coach+" if (premium or trialing) else "Free",
+    }
+
+@api.post("/premium/start-trial")
+async def start_trial(user: dict = Depends(get_current_user)):
+    if user.get("trial_started"):
+        raise HTTPException(400, "Trial already used")
+    ends = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "trial_started": now_iso(), "trial_ends": ends
+    }})
+    return {"ok": True, "trial_ends": ends}
+
+@api.post("/premium/upgrade")
+async def upgrade(user: dict = Depends(get_current_user)):
+    # MOCKED payment. In production connect Stripe here.
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "premium": True, "premium_started": now_iso()
+    }})
+    return {"ok": True, "premium": True, "note": "MOCKED upgrade - integrate Stripe for real payment"}
+
+@api.post("/premium/cancel")
+async def cancel(user: dict = Depends(get_current_user)):
+    await db.users.update_one({"id": user["id"]}, {"$set": {"premium": False}})
+    return {"ok": True}
+
+# ---------------- Social ----------------
+def _gen_invite_code():
+    return "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+
+@api.get("/social/me")
+async def social_me(user: dict = Depends(get_current_user)):
+    code = user.get("invite_code")
+    if not code:
+        # generate unique
+        for _ in range(10):
+            code = _gen_invite_code()
+            if not await db.users.find_one({"invite_code": code}):
+                break
+        await db.users.update_one({"id": user["id"]}, {"$set": {"invite_code": code}})
+    friends_ids = user.get("friends", [])
+    return {"invite_code": code, "friends_count": len(friends_ids)}
+
+@api.post("/social/join")
+async def social_join(body: dict, user: dict = Depends(get_current_user)):
+    code = (body.get("code") or "").strip().upper()
+    if not code:
+        raise HTTPException(400, "code required")
+    if code == user.get("invite_code"):
+        raise HTTPException(400, "You can't add yourself")
+    friend = await db.users.find_one({"invite_code": code}, {"_id": 0})
+    if not friend:
+        raise HTTPException(404, "No user with that code")
+    my_friends = set(user.get("friends", []))
+    if friend["id"] in my_friends:
+        return {"ok": True, "already": True, "friend": {"id": friend["id"], "name": friend["name"]}}
+    my_friends.add(friend["id"])
+    await db.users.update_one({"id": user["id"]}, {"$set": {"friends": list(my_friends)}})
+    their_friends = set(friend.get("friends", []))
+    their_friends.add(user["id"])
+    await db.users.update_one({"id": friend["id"]}, {"$set": {"friends": list(their_friends)}})
+    return {"ok": True, "friend": {"id": friend["id"], "name": friend["name"]}}
+
+async def _weekly_xp(user_id: str) -> int:
+    since = (date.today() - timedelta(days=6)).isoformat()
+    workouts = await db.logs_workouts.count_documents({"user_id": user_id, "date": {"$gte": since}})
+    meals = await db.logs_meals.count_documents({"user_id": user_id, "date": {"$gte": since}})
+    sleep = await db.logs_sleep.count_documents({"user_id": user_id, "date": {"$gte": since}})
+    rec = await db.logs_recovery.count_documents({"user_id": user_id, "date": {"$gte": since}})
+    return workouts * 20 + meals * 5 + sleep * 5 + rec * 5
+
+@api.get("/social/leaderboard")
+async def leaderboard(user: dict = Depends(get_current_user)):
+    ids = list(set(user.get("friends", []) + [user["id"]]))
+    rows = []
+    for uid in ids:
+        u = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+        if not u:
+            continue
+        xp = await _weekly_xp(uid)
+        rows.append({
+            "id": uid, "name": u.get("name"),
+            "weekly_xp": xp,
+            "streak": u.get("streak", 0),
+            "is_me": uid == user["id"],
+        })
+    rows.sort(key=lambda r: r["weekly_xp"], reverse=True)
+    return {"items": rows}
+
+# ---------------- Badges ----------------
+async def _compute_badges(user: dict) -> List[dict]:
+    uid = user["id"]
+    badges = []
+    workouts = await db.logs_workouts.count_documents({"user_id": uid})
+    meals = await db.logs_meals.count_documents({"user_id": uid})
+    sleep = await db.logs_sleep.count_documents({"user_id": uid})
+    streak = user.get("streak", 0)
+    xp = user.get("xp", 0)
+
+    defs = [
+        {"id": "first_workout", "name": "First Rep", "desc": "Log your first workout", "emoji": "🏃", "have": workouts >= 1, "progress": min(1, workouts)},
+        {"id": "ten_workouts", "name": "Ten Strong", "desc": "10 workouts logged", "emoji": "💪", "have": workouts >= 10, "progress": min(workouts / 10, 1)},
+        {"id": "fifty_meals", "name": "Mindful Eater", "desc": "50 meals logged", "emoji": "🥗", "have": meals >= 50, "progress": min(meals / 50, 1)},
+        {"id": "streak_3", "name": "On Track", "desc": "3-day streak", "emoji": "⚡", "have": streak >= 3, "progress": min(streak / 3, 1)},
+        {"id": "streak_7", "name": "Week Warrior", "desc": "7-day streak", "emoji": "🔥", "have": streak >= 7, "progress": min(streak / 7, 1)},
+        {"id": "streak_30", "name": "Consistency Coach", "desc": "30-day streak", "emoji": "🏆", "have": streak >= 30, "progress": min(streak / 30, 1)},
+        {"id": "sleep_7", "name": "Rest Well", "desc": "Log sleep 7 nights", "emoji": "🌙", "have": sleep >= 7, "progress": min(sleep / 7, 1)},
+        {"id": "xp_500", "name": "Level Up", "desc": "Earn 500 XP", "emoji": "💎", "have": xp >= 500, "progress": min(xp / 500, 1)},
+    ]
+    return defs
+
+@api.get("/badges")
+async def get_badges(user: dict = Depends(get_current_user)):
+    b = await _compute_badges(user)
+    return {"items": b, "earned": sum(1 for x in b if x["have"]), "total": len(b)}
+
+# ---------------- Analytics ----------------
+@api.get("/analytics/summary")
+async def analytics_summary(days: int = 30, user: dict = Depends(get_current_user)):
+    uid = user["id"]
+    since = (date.today() - timedelta(days=days-1)).isoformat()
+
+    # weight
+    weight = await db.logs_weight.find({"user_id": uid, "date": {"$gte": since}}, {"_id": 0}).sort("logged_at", 1).to_list(200)
+
+    # workouts per week (last 8 weeks)
+    weeks_ago_8 = (date.today() - timedelta(days=55)).isoformat()
+    all_w = await db.logs_workouts.find({"user_id": uid, "date": {"$gte": weeks_ago_8}}, {"_id": 0}).to_list(500)
+    weekly = defaultdict(int)
+    for w in all_w:
+        try:
+            d = date.fromisoformat(w["date"])
+            key = (d - timedelta(days=d.weekday())).isoformat()  # week start (Mon)
+            weekly[key] += 1
+        except Exception: pass
+    # ensure 8 buckets
+    today = date.today()
+    week_starts = []
+    ws = today - timedelta(days=today.weekday())
+    for i in range(8):
+        d = (ws - timedelta(days=7*(7-i))).isoformat()
+        week_starts.append(d)
+    weekly_series = [{"week": w, "workouts": weekly.get(w, 0)} for w in week_starts]
+
+    # recovery trend (avg per day from recovery logs+sleep logs) - simpler: score by day using recovery log's energy-soreness-stress
+    rec_logs = await db.logs_recovery.find({"user_id": uid, "date": {"$gte": since}}, {"_id": 0}).sort("logged_at", 1).to_list(500)
+    rec_by_day = {}
+    for r in rec_logs:
+        score = 60 + (r.get("energy",3)-3)*8 - (r.get("soreness",3)-3)*6 - (r.get("stress",3)-3)*4
+        rec_by_day[r["date"]] = max(20, min(99, score + 15))
+
+    # macros last 14 days avg
+    macros_since = (date.today() - timedelta(days=13)).isoformat()
+    meals = await db.logs_meals.find({"user_id": uid, "date": {"$gte": macros_since}}, {"_id": 0}).to_list(1000)
+    daily_macros = defaultdict(lambda: {"calories":0,"protein_g":0,"carbs_g":0,"fat_g":0,"count":0})
+    for m in meals:
+        d = m["date"]
+        daily_macros[d]["calories"] += m.get("calories",0) or 0
+        daily_macros[d]["protein_g"] += m.get("protein_g",0) or 0
+        daily_macros[d]["carbs_g"] += m.get("carbs_g",0) or 0
+        daily_macros[d]["fat_g"] += m.get("fat_g",0) or 0
+        daily_macros[d]["count"] += 1
+    macros_series = [{"date": d, **v} for d, v in sorted(daily_macros.items())]
+    avg = {"calories":0,"protein_g":0,"carbs_g":0,"fat_g":0}
+    if macros_series:
+        for k in avg:
+            avg[k] = round(sum(x[k] for x in macros_series) / len(macros_series), 1)
+
+    targets = compute_targets(user)
+    return {
+        "weight_trend": weight,
+        "weekly_workouts": weekly_series,
+        "recovery_trend": [{"date": d, "score": s} for d, s in sorted(rec_by_day.items())],
+        "macros_daily": macros_series,
+        "macros_avg": avg,
+        "targets": targets,
+        "totals": {
+            "workouts": await db.logs_workouts.count_documents({"user_id": uid}),
+            "meals": await db.logs_meals.count_documents({"user_id": uid}),
+            "sleep_logs": await db.logs_sleep.count_documents({"user_id": uid}),
+        },
+    }
 
 # ---------------- Health ----------------
 @api.get("/")

@@ -4,7 +4,7 @@ import api from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import Ring from "@/components/Ring";
 import { Toaster, toast } from "sonner";
-import { Droplet, Utensils, Dumbbell, Moon, MessageCircle, Sparkles, ChevronDown, ChevronUp, Flame, HeartPulse, RefreshCw, AlertTriangle } from "lucide-react";
+import { Droplet, Utensils, Dumbbell, Moon, MessageCircle, Sparkles, ChevronDown, ChevronUp, Flame, HeartPulse, RefreshCw, AlertTriangle, Camera, BarChart3, Users, Crown } from "lucide-react";
 
 function greetingForNow(name) {
   const h = new Date().getHours();
@@ -259,6 +259,31 @@ export default function Dashboard() {
             <MessageCircle size={22} color="var(--warning)" />
             <div style={{ fontWeight: 600, marginTop: 8 }}>Ask coach</div>
             <div className="dim">Chat with your AI</div>
+          </Link>
+        </div>
+
+        {/* New features row */}
+        <div className="section-title">More</div>
+        <div className="grid-2">
+          <Link to="/scan" className="card" data-testid="quick-scan" style={{ textDecoration: "none", color: "inherit", borderColor: "rgba(255,122,69,0.35)" }}>
+            <div className="row" style={{ gap: 8 }}><Camera size={22} color="var(--accent)" /><div className="badge badge-coral" style={{ fontSize: 10 }}>NEW</div></div>
+            <div style={{ fontWeight: 600, marginTop: 8 }}>Photo scan</div>
+            <div className="dim">Snap your plate</div>
+          </Link>
+          <Link to="/analytics" className="card" data-testid="quick-analytics" style={{ textDecoration: "none", color: "inherit" }}>
+            <BarChart3 size={22} color="var(--primary-light)" />
+            <div style={{ fontWeight: 600, marginTop: 8 }}>Analytics</div>
+            <div className="dim">Trends & progress</div>
+          </Link>
+          <Link to="/social" className="card" data-testid="quick-social" style={{ textDecoration: "none", color: "inherit" }}>
+            <Users size={22} color="var(--success)" />
+            <div style={{ fontWeight: 600, marginTop: 8 }}>Circle</div>
+            <div className="dim">Friends & badges</div>
+          </Link>
+          <Link to="/premium" className="card" data-testid="quick-premium" style={{ textDecoration: "none", color: "inherit", background: "linear-gradient(135deg, rgba(14,124,102,0.10), rgba(255,122,69,0.08))" }}>
+            <Crown size={22} color="var(--accent)" />
+            <div style={{ fontWeight: 600, marginTop: 8 }}>Coach+</div>
+            <div className="dim">Unlock everything</div>
           </Link>
         </div>
       </div>

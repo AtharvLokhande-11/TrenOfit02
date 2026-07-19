@@ -14,6 +14,10 @@ import LogSleep from "@/pages/LogSleep";
 import LogRecovery from "@/pages/LogRecovery";
 import History from "@/pages/History";
 import Profile from "@/pages/Profile";
+import PhotoScan from "@/pages/PhotoScan";
+import Analytics from "@/pages/Analytics";
+import Social from "@/pages/Social";
+import Premium from "@/pages/Premium";
 import BottomNav from "@/components/BottomNav";
 
 function Protected({ children, needsOnboarding = true }) {
@@ -30,7 +34,8 @@ function Protected({ children, needsOnboarding = true }) {
 function ShellRoutes() {
   const { user } = useAuth();
   const loc = useLocation();
-  const showNav = user && user.onboarded && !["/auth", "/onboarding", "/auth/callback", "/"].some(p => loc.pathname === p);
+  const hideNavPaths = ["/", "/auth", "/auth/callback", "/onboarding"];
+  const showNav = user && user.onboarded && !hideNavPaths.includes(loc.pathname);
   return (
     <div className="app-shell">
       <Routes>
@@ -44,6 +49,10 @@ function ShellRoutes() {
         <Route path="/log/workout" element={<Protected><LogWorkout /></Protected>} />
         <Route path="/log/sleep" element={<Protected><LogSleep /></Protected>} />
         <Route path="/log/recovery" element={<Protected><LogRecovery /></Protected>} />
+        <Route path="/scan" element={<Protected><PhotoScan /></Protected>} />
+        <Route path="/analytics" element={<Protected><Analytics /></Protected>} />
+        <Route path="/social" element={<Protected><Social /></Protected>} />
+        <Route path="/premium" element={<Protected><Premium /></Protected>} />
         <Route path="/history" element={<Protected><History /></Protected>} />
         <Route path="/profile" element={<Protected><Profile /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,0 +1,18 @@
+[
+  {
+    "content": "Fix sign-in robustness (Google callback errors, better fallbacks)",
+    "status": "in_progress"
+  },
+  {
+    "content": "Backend: Photo food scan (Gemini vision), Social (invite/friends/leaderboard/badges), Analytics summary, Premium mock endpoints",
+    "status": "pending"
+  },
+  {
+    "content": "Frontend: PhotoScan, Analytics, Social, Premium pages + dashboard integration",
+    "status": "pending"
+  },
+  {
+    "content": "Test with testing_agent_v3",
+    "status": "pending"
+  }
+]
