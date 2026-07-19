@@ -1,0 +1,52 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+
+:root {
+  --bg: #12161C;
+  --card: #1C222B;
+  --card-2: #232A35;
+  --text: #F5F6F7;
+  --text-dim: #A0A7B1;
+  --text-mute: #6E7683;
+  --primary: #0E7C66;
+  --primary-dark: #0A5C4D;
+  --primary-light: #12A388;
+  --accent: #FF7A45;
+  --success: #34C77B;
+  --warning: #F5A623;
+  --alert: #E5484D;
+  --border: rgba(255,255,255,0.06);
+  --border-strong: rgba(255,255,255,0.12);
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: none;
+}
+
+button, input, textarea, select { font-family: inherit; }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 3px; }
+
+/* Animations */
+@keyframes fadeIn { from { opacity: 0; transform: translateY(6px);} to {opacity: 1; transform: none; } }
+.fade-in { animation: fadeIn 0.35s ease-out both; }
+
+@keyframes pulseSoft { 0%,100% {opacity: 1;} 50% {opacity: 0.55;} }
+.pulse-soft { animation: pulseSoft 1.8s ease-in-out infinite; }
